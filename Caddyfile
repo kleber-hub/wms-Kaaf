@@ -1,0 +1,34 @@
+{$WMS_SITE_ADDRESS::80} {
+	encode gzip zstd
+
+	# Redireciona /coletor sem barra final para /coletor/
+	redir /coletor /coletor/ 308
+
+	# PWA Coletor (mobile-first para operadores)
+	handle_path /coletor/* {
+		reverse_proxy pwa-coletor:80
+	}
+
+	# Middleware ERP Bridge (FastAPI)
+	handle_path /bridge/* {
+		reverse_proxy erp-bridge:8001 {
+			header_up X-Forwarded-Prefix /bridge
+		}
+	}
+
+	# Arquivos estáticos e mídia do InvenTree
+	handle_path /static/* {
+		root * /var/www/inventree/static
+		file_server
+	}
+
+	handle_path /media/* {
+		root * /var/www/inventree/media
+		file_server
+	}
+
+	# InvenTree Core + API + Plugin WMS (/plugin/wms/...)
+	handle {
+		reverse_proxy inventree-server:8000
+	}
+}

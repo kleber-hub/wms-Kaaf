@@ -1,0 +1,92 @@
+# ==============================================================================
+# WMS COLAB — Stack Docker dedicada para Zulip Open Source (Apache 2.0)
+# Hospedagem recomendada: VPS separada (mín. 2 vCPU / 4 GB RAM / 20 GB SSD)
+# ou mesmo servidor com >= 16 GB RAM (Hostinger KVM 4).
+# Nunca expor PostgreSQL, RabbitMQ, Redis ou Memcached na internet.
+# ==============================================================================
+
+services:
+  zulip-db:
+    image: zulip/zulip-postgresql:14
+    container_name: wms-zulip-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: zulip
+      POSTGRES_USER: zulip
+      POSTGRES_PASSWORD: ${ZULIP_DB_PASSWORD:?Defina ZULIP_DB_PASSWORD no .env}
+    volumes:
+      - zulip_pgdata:/var/lib/postgresql/data
+    networks:
+      - zulip-internal
+
+  zulip-memcached:
+    image: memcached:1.6-alpine
+    container_name: wms-zulip-memcached
+    restart: unless-stopped
+    command: ["memcached", "-m", "256"]
+    networks:
+      - zulip-internal
+
+  zulip-rabbitmq:
+    image: rabbitmq:3.13-alpine
+    container_name: wms-zulip-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: zulip
+      RABBITMQ_DEFAULT_PASS: ${ZULIP_RABBITMQ_PASSWORD:?Defina ZULIP_RABBITMQ_PASSWORD no .env}
+    volumes:
+      - zulip_rabbitmq:/var/lib/rabbitmq
+    networks:
+      - zulip-internal
+
+  zulip-redis:
+    image: redis:7-alpine
+    container_name: wms-zulip-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${ZULIP_REDIS_PASSWORD:?Defina ZULIP_REDIS_PASSWORD no .env}"]
+    volumes:
+      - zulip_redis:/data
+    networks:
+      - zulip-internal
+
+  zulip:
+    image: zulip/docker-zulip:9.4-0
+    container_name: wms-zulip-server
+    restart: unless-stopped
+    depends_on:
+      - zulip-db
+      - zulip-memcached
+      - zulip-rabbitmq
+      - zulip-redis
+    ports:
+      # Expor somente via proxy reverso HTTPS (Caddy/Nginx) ou rede privada/VPN
+      - "127.0.0.1:8443:443"
+    environment:
+      DB_HOST: zulip-db
+      DB_HOST_PORT: "5432"
+      DB_USER: zulip
+      SETTING_MEMCACHED_LOCATION: zulip-memcached:11211
+      SETTING_RABBITMQ_HOST: zulip-rabbitmq
+      SETTING_REDIS_HOST: zulip-redis
+      SECRETS_postgres_password: ${ZULIP_DB_PASSWORD}
+      SECRETS_rabbitmq_password: ${ZULIP_RABBITMQ_PASSWORD}
+      SECRETS_redis_password: ${ZULIP_REDIS_PASSWORD}
+      SECRETS_secret_key: ${ZULIP_SECRET_KEY:?Defina ZULIP_SECRET_KEY no .env}
+      SETTING_EXTERNAL_HOST: ${ZULIP_EXTERNAL_HOST:-colab.seudominio.com.br}
+      SETTING_ZULIP_ADMINISTRATOR: ${ZULIP_ADMIN_EMAIL:-ti@itrsa.com.br}
+      SSL_CERTIFICATE_GENERATION: self-signed
+      DISABLE_HTTPS: "False"
+    volumes:
+      - zulip_data:/data
+    networks:
+      - zulip-internal
+
+volumes:
+  zulip_pgdata:
+  zulip_rabbitmq:
+  zulip_redis:
+  zulip_data:
+
+networks:
+  zulip-internal:
+    driver: bridge

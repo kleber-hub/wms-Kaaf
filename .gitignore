@@ -1,0 +1,37 @@
+# Ambientes e segredos
+.env
+.env.local
+.env.*.local
+
+# Dados persistentes locais / Docker
+data/
+inventree-data/
+pgdata/
+backups/
+*.tar.gz
+erp_bridge/outbox/
+*.jsonl
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Node / PWA
+node_modules/
+pwa_coletor/dist/
+pwa_coletor/dev-dist/
+*.log
+
+# IDEs e SO
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

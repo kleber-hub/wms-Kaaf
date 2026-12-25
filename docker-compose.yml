@@ -1,0 +1,198 @@
+name: wms-inventree
+
+x-inventree-env: &inventree-env
+  INVENTREE_DB_ENGINE: ${INVENTREE_DB_ENGINE:-postgresql}
+  INVENTREE_DB_NAME: ${INVENTREE_DB_NAME:-inventree}
+  INVENTREE_DB_USER: ${INVENTREE_DB_USER:-wms_admin}
+  INVENTREE_DB_PASSWORD: ${INVENTREE_DB_PASSWORD}
+  INVENTREE_DB_HOST: ${INVENTREE_DB_HOST:-inventree-db}
+  INVENTREE_DB_PORT: ${INVENTREE_DB_PORT:-5432}
+  INVENTREE_CACHE_HOST: ${INVENTREE_CACHE_HOST:-inventree-cache}
+  INVENTREE_CACHE_PORT: ${INVENTREE_CACHE_PORT:-6379}
+  INVENTREE_SITE_URL: ${INVENTREE_SITE_URL:-http://localhost:8080}
+  INVENTREE_ALLOWED_HOSTS: ${INVENTREE_ALLOWED_HOSTS:-*}
+  INVENTREE_GUNICORN_WORKERS: ${INVENTREE_GUNICORN_WORKERS:-4}
+  INVENTREE_PLUGINS_ENABLED: ${INVENTREE_PLUGINS_ENABLED:-True}
+  INVENTREE_DEBUG: ${INVENTREE_DEBUG:-False}
+  INVENTREE_LOG_LEVEL: ${INVENTREE_LOG_LEVEL:-INFO}
+  INVENTREE_TIMEZONE: ${INVENTREE_TIMEZONE:-America/Sao_Paulo}
+  INVENTREE_ADMIN_USER: ${INVENTREE_ADMIN_USER:-admin}
+  INVENTREE_ADMIN_EMAIL: ${INVENTREE_ADMIN_EMAIL:-admin@seudominio.com.br}
+  INVENTREE_ADMIN_PASSWORD: ${INVENTREE_ADMIN_PASSWORD}
+  INVENTREE_COOKIE_SAMESITE: Lax
+
+services:
+  inventree-db:
+    image: postgres:16-alpine
+    container_name: wms-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${INVENTREE_DB_NAME:-inventree}
+      POSTGRES_USER: ${INVENTREE_DB_USER:-wms_admin}
+      POSTGRES_PASSWORD: ${INVENTREE_DB_PASSWORD}
+      TZ: ${INVENTREE_TIMEZONE:-America/Sao_Paulo}
+    volumes:
+      - inventree_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${INVENTREE_DB_USER:-wms_admin} -d ${INVENTREE_DB_NAME:-inventree}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - wms-net
+
+  inventree-cache:
+    image: redis:7-alpine
+    container_name: wms-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - inventree_redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - wms-net
+
+  inventree-server:
+    image: inventree/inventree:${INVENTREE_TAG:-stable}
+    container_name: wms-inventree-server
+    restart: unless-stopped
+    depends_on:
+      inventree-db:
+        condition: service_healthy
+      inventree-cache:
+        condition: service_healthy
+    environment:
+      <<: *inventree-env
+    volumes:
+      - inventree_data:/home/inventree/data
+      - ./plugin_wms:/home/inventree/plugin_src/plugin_wms
+    expose:
+      - "8000"
+    networks:
+      - wms-net
+
+  inventree-worker:
+    image: inventree/inventree:${INVENTREE_TAG:-stable}
+    container_name: wms-inventree-worker
+    restart: unless-stopped
+    command: invoke worker
+    depends_on:
+      inventree-server:
+        condition: service_started
+      inventree-db:
+        condition: service_healthy
+      inventree-cache:
+        condition: service_healthy
+    environment:
+      <<: *inventree-env
+    volumes:
+      - inventree_data:/home/inventree/data
+      - ./plugin_wms:/home/inventree/plugin_src/plugin_wms
+    networks:
+      - wms-net
+
+  erp-bridge:
+    build:
+      context: ./erp_bridge
+      dockerfile: Dockerfile
+    container_name: wms-erp-bridge
+    restart: unless-stopped
+    depends_on:
+      inventree-cache:
+        condition: service_healthy
+    environment:
+      ERP_BRIDGE_ENV: ${ERP_BRIDGE_ENV:-development}
+      ERP_BRIDGE_LOG_LEVEL: ${ERP_BRIDGE_LOG_LEVEL:-INFO}
+      ERP_API_BASE_URL: ${ERP_API_BASE_URL:-https://api.seu-erp.com.br}
+      ERP_API_KEY: ${ERP_API_KEY:-}
+      ERP_WEBHOOK_SECRET: ${ERP_WEBHOOK_SECRET:-}
+      INVENTREE_API_URL: ${INVENTREE_API_URL:-http://inventree-server:8000/api}
+      INVENTREE_BASE_URL: http://inventree-server:8000
+      INVENTREE_API_TOKEN: ${INVENTREE_API_TOKEN:-}
+      INVENTREE_ADMIN_USER: ${INVENTREE_ADMIN_USER:-admin}
+      INVENTREE_ADMIN_PASSWORD: ${INVENTREE_ADMIN_PASSWORD}
+      REDIS_URL: redis://${INVENTREE_CACHE_HOST:-inventree-cache}:${INVENTREE_CACHE_PORT:-6379}/1
+      TZ: ${INVENTREE_TIMEZONE:-America/Sao_Paulo}
+    expose:
+      - "8001"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - wms-net
+
+  pwa-coletor:
+    build:
+      context: ./pwa_coletor
+      dockerfile: Dockerfile
+      args:
+        VITE_INVENTREE_API_BASE: ${VITE_INVENTREE_API_BASE:-/api}
+        VITE_WMS_PLUGIN_API_BASE: ${VITE_WMS_PLUGIN_API_BASE:-/plugin/wms}
+        VITE_ERP_BRIDGE_API_BASE: ${VITE_ERP_BRIDGE_API_BASE:-/bridge}
+    container_name: wms-pwa-coletor
+    restart: unless-stopped
+    expose:
+      - "80"
+    networks:
+      - wms-net
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: wms-caddy
+    restart: unless-stopped
+    depends_on:
+      - inventree-server
+      - erp-bridge
+      - pwa-coletor
+    environment:
+      WMS_SITE_ADDRESS: ${WMS_SITE_ADDRESS:-:80}
+    ports:
+      - "${WMS_HTTP_PORT:-8080}:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - inventree_data:/var/www/inventree:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - wms-net
+
+  wms-db-backup:
+    image: postgres:16-alpine
+    container_name: wms-db-backup
+    restart: unless-stopped
+    depends_on:
+      inventree-db:
+        condition: service_healthy
+    environment:
+      INVENTREE_DB_HOST: ${INVENTREE_DB_HOST:-inventree-db}
+      INVENTREE_DB_PORT: ${INVENTREE_DB_PORT:-5432}
+      INVENTREE_DB_NAME: ${INVENTREE_DB_NAME:-inventree}
+      INVENTREE_DB_USER: ${INVENTREE_DB_USER:-wms_admin}
+      INVENTREE_DB_PASSWORD: ${INVENTREE_DB_PASSWORD}
+      TZ: ${INVENTREE_TIMEZONE:-America/Sao_Paulo}
+    volumes:
+      - ./backups:/backups
+      - ./backup_db.sh:/usr/local/bin/backup_db.sh:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "echo '0 3 * * * /bin/sh /usr/local/bin/backup_db.sh >> /var/log/backup.log 2>&1' | crontab - && crond -f -l 2"
+    networks:
+      - wms-net
+
+volumes:
+  inventree_pgdata:
+  inventree_redis:
+  inventree_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  wms-net:
+    driver: bridge
